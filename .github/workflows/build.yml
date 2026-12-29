@@ -1,0 +1,59 @@
+name: build hdr-larp addon (private, unsigned)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-hdr-larp-private
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build larp-hdr.addon64 (MSVC x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path -LiteralPath $vswhere)) { throw 'vswhere.exe not found' }
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { $vs = & $vswhere -latest -products * -property installationPath }
+          if (-not $vs) { throw 'Visual Studio with the C++ x64 toolset was not found' }
+          $vcvars = Join-Path $vs.Trim() 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path -LiteralPath $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
+          Write-Host "Using $vcvars"
+          & cmd /c "`"$vcvars`" >nul && src\build.cmd"
+          if ($LASTEXITCODE -ne 0) { throw 'src\build.cmd failed' }
+
+      - name: Verify and stage artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dll = 'src\larp-hdr.addon64'
+          if (-not (Test-Path -LiteralPath $dll)) { throw 'src\larp-hdr.addon64 was not produced' }
+          $stage = Join-Path $PWD 'stage'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item -LiteralPath $dll -Destination (Join-Path $stage 'larp-hdr.addon64') -Force
+          Copy-Item -LiteralPath 'ReShade.ini' -Destination (Join-Path $stage 'ReShade.ini') -Force
+          $sums = foreach ($f in Get-ChildItem -LiteralPath $stage -File | Sort-Object Name) {
+            "$((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($f.Name)"
+          }
+          Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Value $sums -Encoding ascii
+          Get-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
+          $sha = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "larp-hdr.addon64 SHA-256: $sha"
+
+      - name: Upload addon (unsigned, artifact-only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdr-larp-private-${{ github.sha }}
+          path: stage
+          if-no-files-found: error
+          retention-days: 14
